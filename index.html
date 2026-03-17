@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Mirage Divide - Free HTML5 Game</title>
+  <meta name="description" content="Play Mirage Divide - Tap to divide one glowing scarab into two and intercept falling sand orbs before they hit the dunes.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta property="og:title" content="Mirage Divide">
+  <meta property="og:description" content="Split your scarab through the gates! Hyper-casual desert arcade game.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://balinti.github.io/mirage-divide/">
+  <meta property="og:image" content="https://balinti.github.io/mirage-divide/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Mirage Divide">
+  <meta name="twitter:description" content="Split your scarab through the gates! Hyper-casual desert arcade game.">
+  <meta name="theme-color" content="#1a0a00">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0d0500;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      touch-action: none;
+    }
+    #wrap {
+      position: relative;
+      width: 100%; max-width: 420px;
+      height: 100vh; max-height: 750px;
+    }
+    canvas {
+      display: block;
+      width: 100%; height: 100%;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+(function(){
+'use strict';
+
+// ── Canvas setup ──────────────────────────────────────────────────────────────
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H, DPR;
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width  = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ── Persistence ───────────────────────────────────────────────────────────────
+function getBest() { return parseInt(localStorage.getItem('mirage_best') || '0', 10); }
+function setBest(v) { localStorage.setItem('mirage_best', v); }
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0, best = getBest(), combo = 1;
+let hueBase = 30; // desert amber start
+let shakeFrames = 0, shakeAmp = 0;
+
+// ── Dune background layers ─────────────────────────────────────────────────────
+const DUNE_LAYERS = [
+  { speed: 0.18, amp: 0.08, phase: 0,    colorStop: ['#3d1800','#2a1000'] },
+  { speed: 0.45, amp: 0.12, phase: 1.2,  colorStop: ['#5a2200','#3d1400'] },
+  { speed: 0.90, amp: 0.15, phase: 2.5,  colorStop: ['#7a3000','#5a1e00'] },
+];
+let duneOffsets = [0, 0, 0];
+
+// ── Gate system ───────────────────────────────────────────────────────────────
+const GATE_H = 22;
+const BASE_GATE_SPEED = 2.2;
+let gateSpeed, gates, nextGateDist;
+
+function gateSpeedForScore(s) {
+  if (s < 6)  return BASE_GATE_SPEED;
+  if (s < 16) return BASE_GATE_SPEED * 1.10;
+  if (s < 31) return BASE_GATE_SPEED * 1.22;
+  return BASE_GATE_SPEED * 1.38;
+}
+
+// Gap configs: [{leftGap:{x,w}, rightGap:{x,w}}]
+// x,w in 0..1 normalised to canvas width
+function makeGapConfig(s) {
+  // Difficulty tiers
+  const rand = () => Math.random();
+  let configs;
+  if (s < 6) {
+    // Wide symmetric gaps
+    configs = [
+      { l:{x:0.08, w:0.20}, r:{x:0.72, w:0.20} },
+      { l:{x:0.06, w:0.22}, r:{x:0.70, w:0.24} },
+      { l:{x:0.10, w:0.20}, r:{x:0.72, w:0.18} },
+    ];
+  } else if (s < 16) {
+    // Start offsetting
+    configs = [
+      { l:{x:0.05, w:0.18}, r:{x:0.70, w:0.22} },
+      { l:{x:0.10, w:0.22}, r:{x:0.65, w:0.18} },
+      { l:{x:0.06, w:0.16}, r:{x:0.74, w:0.18} },
+      { l:{x:0.12, w:0.20}, r:{x:0.68, w:0.20} },
+    ];
+  } else if (s < 31) {
+    // Asymmetric
+    configs = [
+      { l:{x:0.04, w:0.18}, r:{x:0.72, w:0.16} },
+      { l:{x:0.10, w:0.14}, r:{x:0.68, w:0.20} },
+      { l:{x:0.06, w:0.20}, r:{x:0.70, w:0.14} },
+      { l:{x:0.08, w:0.14}, r:{x:0.66, w:0.16} },
+      { l:{x:0.03, w:0.16}, r:{x:0.74, w:0.14} },
+    ];
+  } else {
+    // Fast narrow
+    configs = [
+      { l:{x:0.04, w:0.14}, r:{x:0.70, w:0.14} },
+      { l:{x:0.08, w:0.12}, r:{x:0.68, w:0.14} },
+      { l:{x:0.05, w:0.14}, r:{x:0.72, w:0.12} },
+      { l:{x:0.06, w:0.12}, r:{x:0.74, w:0.12} },
+      { l:{x:0.04, w:0.10}, r:{x:0.76, w:0.10} },
+    ];
+  }
+  const c = configs[Math.floor(rand() * configs.length)];
+  return {
+    leftGap:  { x: c.l.x * W, w: c.l.w * W },
+    rightGap: { x: c.r.x * W, w: c.r.w * W },
+  };
+}
+
+function spawnGate() {
+  const cfg = makeGapConfig(score);
+  gates.push({
+    y: -GATE_H,
+    leftGap: cfg.leftGap,
+    rightGap: cfg.rightGap,
+    shimmerPhase: Math.random() * Math.PI * 2,
+    warning: false,
+    passed: false,
+    alpha: 1,
+  });
+}
+
+// ── Scarab ────────────────────────────────────────────────────────────────────
+let scarab; // {x, y, split, splitT, spreadX, targetSpread, justCleared, clearT}
+
+const SCARAB_BODY_RX = 14;
+const SCARAB_BODY_RY = 18;
+const SCARAB_Y_FRAC  = 0.70; // scarab sits at 70% down screen
+const MAX_SPREAD = 0.36; // fraction of W each half moves out from center
+const SPREAD_TIME = 0.20; // seconds to reach full spread
+const HOLD_TIME   = 0.60; // seconds at max spread before auto-return
+
+let splitHeld     = false;
+let splitTimer    = 0; // time since tap
+let spreadFrac    = 0; // 0..1
+
+// ── Particles ─────────────────────────────────────────────────────────────────
+let particles = [];
+
+function spawnParticles(x, y, count, type) {
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 / count) * i + Math.random() * 0.5;
+    const speed = 1.5 + Math.random() * 3;
+    let hue;
+    if (type === 'clear')  hue = 40 + Math.random() * 30;
+    else if (type === 'death') hue = 0 + Math.random() * 30;
+    else hue = hueBase + Math.random() * 40;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.025 + Math.random() * 0.025,
+      r: 2 + Math.random() * 3,
+      hue,
+      sat: 80 + Math.random() * 20,
+      lit: 55 + Math.random() * 20,
+      type,
+    });
+  }
+}
+
+// ── Timing ────────────────────────────────────────────────────────────────────
+let lastTime = 0;
+
+// ── Reset / init ──────────────────────────────────────────────────────────────
+function initGame() {
+  score = 0;
+  combo = 1;
+  hueBase = 30;
+  gateSpeed = gateSpeedForScore(0);
+  gates = [];
+  particles = [];
+  duneOffsets = [0, 0, 0];
+  shakeFrames = 0;
+  splitHeld = false;
+  splitTimer = 0;
+  spreadFrac = 0;
+  nextGateDist = H * 0.55;
+
+  scarab = {
+    x: W / 2,
+    y: H * SCARAB_Y_FRAC,
+    split: false,
+    leftX: W / 2,
+    rightX: W / 2,
+    justCleared: false,
+    clearT: 0,
+  };
+
+  spawnGate();
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'gameover') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'playing') {
+    if (!splitHeld) {
+      splitHeld = true;
+      splitTimer = 0;
+      scarab.split = true;
+    }
+  }
+}
+
+function handleRelease() {
+  // auto-return handled by timer; release means nothing extra
+}
+
+canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); handleInput(); });
+canvas.addEventListener('pointerup',   (e) => { e.preventDefault(); handleRelease(); });
+document.addEventListener('keydown',   (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); handleInput(); }
+});
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') handleRelease();
+});
+
+// ── Update ────────────────────────────────────────────────────────────────────
+function update(dt) {
+  if (state !== 'playing') return;
+
+  // ── Dune scroll
+  for (let i = 0; i < DUNE_LAYERS.length; i++) {
+    duneOffsets[i] = (duneOffsets[i] + DUNE_LAYERS[i].speed * gateSpeed * dt * 60) % H;
+  }
+
+  // ── Spread logic
+  if (splitHeld) {
+    splitTimer += dt;
+    if (splitTimer < SPREAD_TIME) {
+      spreadFrac = splitTimer / SPREAD_TIME;
+    } else if (splitTimer < SPREAD_TIME + HOLD_TIME) {
+      spreadFrac = 1;
+    } else {
+      // auto-return
+      spreadFrac = Math.max(0, 1 - (splitTimer - SPREAD_TIME - HOLD_TIME) / SPREAD_TIME);
+      if (spreadFrac <= 0) {
+        splitHeld = false;
+        scarab.split = false;
+        spreadFrac = 0;
+        splitTimer = 0;
+      }
+    }
+  }
+
+  const halfSpread = MAX_SPREAD * W * spreadFrac;
+  scarab.leftX  = W / 2 - halfSpread;
+  scarab.rightX = W / 2 + halfSpread;
+
+  // ── Clear burst timer
+  if (scarab.justCleared) {
+    scarab.clearT += dt;
+    if (scarab.clearT > 0.3) scarab.justCleared = false;
+  }
+
+  // ── Gate logic
+  nextGateDist -= gateSpeed * dt * 60;
+  if (nextGateDist <= 0) {
+    spawnGate();
+    // vary spacing
+    const spacing = H * (0.45 + Math.random() * 0.2);
+    nextGateDist = spacing;
+  }
+
+  for (let i = gates.length - 1; i >= 0; i--) {
+    const g = gates[i];
+    g.y += gateSpeed * dt * 60;
+    g.shimmerPhase += dt * 3;
+
+    // Warning zone: bottom third
+    if (g.y + GATE_H > H * 0.55 && !g.passed) g.warning = true;
+
+    // Check pass (gate crosses scarab y)
+    if (!g.passed && g.y + GATE_H >= scarab.y - SCARAB_BODY_RY && g.y <= scarab.y + SCARAB_BODY_RY) {
+      // Collision detection
+      const leftOk  = checkHalfInGap(scarab.leftX,  g.leftGap);
+      const rightOk = checkHalfInGap(scarab.rightX, g.rightGap);
+      if (leftOk && rightOk) {
+        // Clear!
+        g.passed = true;
+        score++;
+        if (score > best) { best = score; setBest(best); }
+        combo++;
+        hueBase = 30 + (score * 7) % 300;
+        gateSpeed = gateSpeedForScore(score);
+        // Precision bonus check
+        const lCenter = g.leftGap.x  + g.leftGap.w  / 2;
+        const rCenter = g.rightGap.x + g.rightGap.w / 2;
+        const precision = Math.abs(scarab.leftX - lCenter) < 12 && Math.abs(scarab.rightX - rCenter) < 12;
+        const pts = precision ? combo + 1 : combo;
+        // Particles
+        spawnParticles(scarab.leftX,  scarab.y, 10, 'clear');
+        spawnParticles(scarab.rightX, scarab.y, 10, 'clear');
+        scarab.justCleared = true;
+        scarab.clearT = 0;
+        // Snap back halves
+        splitHeld = false;
+        scarab.split = false;
+        spreadFrac = 0;
+        splitTimer = 0;
+      } else {
+        // Death
+        triggerDeath();
+        return;
+      }
+    }
+
+    // Remove off-screen
+    if (g.y > H + GATE_H) {
+      if (!g.passed) {
+        // Missed gate (scarab passed through without split? shouldn't happen normally)
+        // But if somehow gate exits without collision check, check here
+        // Actually gates move up toward scarab; if gate passed scarab y without check,
+        // it means scarab was behind gate — death
+        // g.y > H means it went off bottom without being at scarab y level...
+        // That means player somehow was above it. Let's allow that (won't happen in normal flow).
+      }
+      gates.splice(i, 1);
+    }
+  }
+
+  // ── Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.08;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // ── Shake decay
+  if (shakeFrames > 0) shakeFrames--;
+}
+
+function checkHalfInGap(hx, gap) {
+  const halfR = SCARAB_BODY_RX * 0.7;
+  return hx - halfR >= gap.x && hx + halfR <= gap.x + gap.w;
+}
+
+function triggerDeath() {
+  state = 'gameover';
+  shakeFrames = 30;
+  shakeAmp = 10;
+  spawnParticles(W / 2, scarab.y, 30, 'death');
+  spawnParticles(scarab.leftX,  scarab.y, 15, 'death');
+  spawnParticles(scarab.rightX, scarab.y, 15, 'death');
+  combo = 1;
+}
+
+// ── Draw helpers ──────────────────────────────────────────────────────────────
+function drawDunes(offsetIdx, layer) {
+  const off = duneOffsets[offsetIdx];
+  const [c1, c2] = layer.colorStop;
+  const amp = layer.amp * H;
+  const phase = layer.phase;
+
+  ctx.save();
+  // Draw two copies for seamless scroll
+  for (let rep = 0; rep < 2; rep++) {
+    const yBase = (off - H + rep * H);
+    ctx.beginPath();
+    ctx.moveTo(0, yBase + H);
+    for (let x = 0; x <= W; x += 8) {
+      const y = yBase + H - amp * (0.5 + 0.5 * Math.sin((x / W) * Math.PI * 3 + phase + offsetIdx));
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, yBase + H + 20);
+    ctx.lineTo(0, yBase + H + 20);
+    ctx.closePath();
+    const grd = ctx.createLinearGradient(0, yBase, 0, yBase + H);
+    grd.addColorStop(0, c1);
+    grd.addColorStop(1, c2);
+    ctx.fillStyle = grd;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawBackground() {
+  // Sky gradient
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, `hsl(${(hueBase + 200) % 360},30%,8%)`);
+  sky.addColorStop(0.5, `hsl(${(hueBase + 160) % 360},25%,6%)`);
+  sky.addColorStop(1, `hsl(${hueBase},40%,10%)`);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Dune layers back to front
+  for (let i = 0; i < DUNE_LAYERS.length; i++) {
+    drawDunes(i, DUNE_LAYERS[i]);
+  }
+
+  // Canyon walls (side vignette)
+  const leftG = ctx.createLinearGradient(0, 0, W * 0.25, 0);
+  leftG.addColorStop(0, 'rgba(30,10,0,0.85)');
+  leftG.addColorStop(1, 'rgba(30,10,0,0)');
+  ctx.fillStyle = leftG;
+  ctx.fillRect(0, 0, W * 0.25, H);
+
+  const rightG = ctx.createLinearGradient(W, 0, W * 0.75, 0);
+  rightG.addColorStop(0, 'rgba(30,10,0,0.85)');
+  rightG.addColorStop(1, 'rgba(30,10,0,0)');
+  ctx.fillStyle = rightG;
+  ctx.fillRect(W * 0.75, 0, W * 0.25, H);
+}
+
+function drawGate(g) {
+  const y = g.y;
+  const shimmer = 0.6 + 0.4 * Math.sin(g.shimmerPhase);
+  const warningPulse = g.warning ? (0.7 + 0.3 * Math.sin(g.shimmerPhase * 4)) : 1;
+
+  ctx.save();
+
+  // Gate body (stone) — drawn in segments around gaps
+  const segments = buildGateSegments(g);
+  for (const seg of segments) {
+    // Layered sandstone effect
+    for (let layer = 0; layer < 3; layer++) {
+      const ly = y + (layer * GATE_H / 3);
+      const lh = GATE_H / 3 + 1;
+      const baseHue = g.warning ? 35 : (hueBase + 10) % 360;
+      const satAdj  = g.warning ? 70 : 50;
+      const litAdj  = 20 + layer * 8 + (shimmer * 8 * warningPulse);
+      ctx.fillStyle = `hsl(${baseHue},${satAdj}%,${litAdj}%)`;
+      ctx.fillRect(seg.x, ly, seg.w, lh);
+    }
+    // Top highlight
+    ctx.fillStyle = `hsla(${hueBase + 20},60%,${55 + shimmer * 15}%,0.4)`;
+    ctx.fillRect(seg.x, y, seg.w, 3);
+    // Bottom shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(seg.x, y + GATE_H - 3, seg.w, 3);
+  }
+
+  // Gap edges — glowing amber trim
+  const gaps = [g.leftGap, g.rightGap];
+  for (const gap of gaps) {
+    const gx = gap.x;
+    const gw = gap.w;
+    // Left edge glow
+    const grdL = ctx.createLinearGradient(gx, 0, gx + 10, 0);
+    grdL.addColorStop(0, `hsla(${hueBase+20},100%,65%,${0.5 * warningPulse})`);
+    grdL.addColorStop(1, 'transparent');
+    ctx.fillStyle = grdL;
+    ctx.fillRect(gx, y - 2, 10, GATE_H + 4);
+    // Right edge glow
+    const grdR = ctx.createLinearGradient(gx + gw, 0, gx + gw - 10, 0);
+    grdR.addColorStop(0, `hsla(${hueBase+20},100%,65%,${0.5 * warningPulse})`);
+    grdR.addColorStop(1, 'transparent');
+    ctx.fillStyle = grdR;
+    ctx.fillRect(gx + gw - 10, y - 2, 10, GATE_H + 4);
+  }
+
+  ctx.restore();
+}
+
+function buildGateSegments(g) {
+  // Full width minus the two gaps
+  const segs = [];
+  const gaps = [g.leftGap, g.rightGap].sort((a,b)=>a.x-b.x);
+  let x = 0;
+  for (const gap of gaps) {
+    if (gap.x > x) segs.push({x, w: gap.x - x});
+    x = gap.x + gap.w;
+  }
+  if (x < W) segs.push({x, w: W - x});
+  return segs;
+}
+
+function drawScarabHalf(cx, cy, side, t) {
+  // side: -1 = left half, +1 = right half
+  const hue = (hueBase + 160 + t * 60) % 360;
+  const iridescent = `hsl(${hue},80%,55%)`;
+  const bodyFill   = `hsl(${(hue+30)%360},60%,20%)`;
+  const legCol     = `hsl(${hue},70%,45%)`;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Draw only the relevant half using clipping
+  ctx.beginPath();
+  ctx.rect(side < 0 ? -60 : 0, -30, 60, 60);
+  ctx.clip();
+
+  // Body ellipse
+  ctx.beginPath();
+  ctx.ellipse(0, 0, SCARAB_BODY_RX, SCARAB_BODY_RY, 0, 0, Math.PI * 2);
+  ctx.fillStyle = bodyFill;
+  ctx.fill();
+  ctx.strokeStyle = iridescent;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Wing cover (elytra) arc
+  ctx.beginPath();
+  if (side < 0) {
+    ctx.ellipse(-4, -2, 10, 15, -0.25, Math.PI * 0.1, Math.PI * 1.1);
+  } else {
+    ctx.ellipse(4, -2, 10, 15, 0.25, Math.PI * -0.1, Math.PI * -1.1, true);
+  }
+  ctx.strokeStyle = `hsl(${(hue+60)%360},90%,65%)`;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = `hsla(${hue},50%,25%,0.7)`;
+  ctx.fill();
+
+  // Head circle (only on merged or each half)
+  ctx.beginPath();
+  ctx.arc(0, -SCARAB_BODY_RY + 4, 6, 0, Math.PI * 2);
+  ctx.fillStyle = bodyFill;
+  ctx.fill();
+  ctx.strokeStyle = iridescent;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Horns
+  ctx.strokeStyle = iridescent;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-3, -SCARAB_BODY_RY - 2);
+  ctx.lineTo(-6, -SCARAB_BODY_RY - 8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(3, -SCARAB_BODY_RY - 2);
+  ctx.lineTo(6, -SCARAB_BODY_RY - 8);
+  ctx.stroke();
+
+  // Legs (3 on each side)
+  ctx.strokeStyle = legCol;
+  ctx.lineWidth = 1.2;
+  const legPositions = [-8, 0, 8];
+  const legSide = side * 13;
+  for (const lp of legPositions) {
+    ctx.beginPath();
+    ctx.moveTo(side < 0 ? -SCARAB_BODY_RX + 3 : SCARAB_BODY_RX - 3, lp);
+    ctx.lineTo(legSide, lp + 6);
+    ctx.lineTo(legSide + side * 4, lp + 10);
+    ctx.stroke();
+  }
+
+  // Center line detail (elytra seam hint)
+  if (side < 0) {
+    ctx.beginPath();
+    ctx.moveTo(-1, -SCARAB_BODY_RY + 6);
+    ctx.lineTo(-1, SCARAB_BODY_RY - 4);
+    ctx.strokeStyle = `hsla(${hue},60%,40%,0.5)`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawScarab() {
+  const isSplit = scarab.split && spreadFrac > 0;
+  const t = performance.now() / 1000;
+
+  // Clear burst glow
+  if (scarab.justCleared) {
+    const glow = ctx.createRadialGradient(W/2, scarab.y, 5, W/2, scarab.y, 50);
+    glow.addColorStop(0, `hsla(50,100%,80%,${(1 - scarab.clearT / 0.3) * 0.6})`);
+    glow.addColorStop(1, 'transparent');
+    ctx.fillStyle = glow;
+    ctx.fillRect(W/2 - 50, scarab.y - 50, 100, 100);
+  }
+
+  if (isSplit) {
+    // Arc preview (faint dotted trajectory)
+    if (spreadFrac < 0.98) {
+      const targetL = W/2 - MAX_SPREAD * W;
+      const targetR = W/2 + MAX_SPREAD * W;
+      ctx.save();
+      ctx.setLineDash([4, 6]);
+      ctx.strokeStyle = `hsla(${hueBase+30},80%,60%,0.2)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(scarab.leftX, scarab.y);
+      ctx.lineTo(targetL, scarab.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(scarab.rightX, scarab.y);
+      ctx.lineTo(targetR, scarab.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Draw two halves
+    drawScarabHalf(scarab.leftX,  scarab.y, -1, t);
+    drawScarabHalf(scarab.rightX, scarab.y,  1, t);
+
+    // Connection thread while split
+    if (spreadFrac < 0.9) {
+      ctx.save();
+      ctx.strokeStyle = `hsla(${hueBase+40},100%,70%,${0.5 * (1 - spreadFrac)})`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.moveTo(scarab.leftX + 12, scarab.y);
+      ctx.lineTo(scarab.rightX - 12, scarab.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  } else {
+    // Merged scarab — draw both halves at center
+    drawScarabHalf(W/2, scarab.y, -1, t);
+    drawScarabHalf(W/2, scarab.y,  1, t);
+
+    // Idle glow pulse
+    const pulse = 0.3 + 0.2 * Math.sin(t * 3);
+    const gr = ctx.createRadialGradient(W/2, scarab.y, 5, W/2, scarab.y, 28);
+    gr.addColorStop(0, `hsla(${(hueBase+160)%360},70%,60%,${pulse})`);
+    gr.addColorStop(1, 'transparent');
+    ctx.fillStyle = gr;
+    ctx.fillRect(W/2 - 28, scarab.y - 28, 56, 56);
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = `hsl(${p.hue},${p.sat}%,${p.lit}%)`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = `hsla(${hueBase+30},80%,75%,0.95)`;
+  ctx.font = `bold ${Math.round(H * 0.052)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText(score, W / 2, H * 0.035);
+
+  // Combo indicator
+  if (combo > 1) {
+    ctx.font = `${Math.round(H * 0.028)}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.fillStyle = `hsla(${hueBase+60},100%,70%,0.85)`;
+    ctx.fillText(`×${combo}`, W / 2, H * 0.095);
+  }
+
+  // Best score (top right)
+  ctx.textAlign = 'right';
+  ctx.font = `${Math.round(H * 0.025)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = `hsla(${hueBase},60%,60%,0.6)`;
+  ctx.fillText(`BEST ${best}`, W - 12, H * 0.038);
+  ctx.restore();
+}
+
+function drawStartScreen() {
+  // Background
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#0d0500');
+  sky.addColorStop(1, '#1a0800');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Animated dunes
+  for (let i = 0; i < DUNE_LAYERS.length; i++) {
+    drawDunes(i, DUNE_LAYERS[i]);
+  }
+
+  // Title backdrop
+  ctx.save();
+  const ty = H * 0.28;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath();
+  ctx.roundRect(W * 0.1, ty - 10, W * 0.8, 90, 12);
+  ctx.fill();
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const titleHue = 30 + (performance.now() / 30) % 60;
+  ctx.fillStyle = `hsl(${titleHue},90%,65%)`;
+  ctx.font = `bold ${Math.round(H * 0.075)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.shadowColor = `hsl(${titleHue},100%,50%)`;
+  ctx.shadowBlur = 18;
+  ctx.fillText('MIRAGE', W/2, ty + 22);
+  ctx.fillStyle = `hsl(${(titleHue+40)%360},80%,70%)`;
+  ctx.font = `bold ${Math.round(H * 0.05)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText('DIVIDE', W/2, ty + 60);
+  ctx.shadowBlur = 0;
+
+  // Scarab preview
+  drawScarabHalf(W/2, H * 0.50, -1, performance.now() / 1000);
+  drawScarabHalf(W/2, H * 0.50,  1, performance.now() / 1000);
+  const pulseR = ctx.createRadialGradient(W/2, H*0.50, 5, W/2, H*0.50, 30);
+  const pulse = 0.3 + 0.2 * Math.sin(performance.now() / 300);
+  pulseR.addColorStop(0, `hsla(180,70%,60%,${pulse})`);
+  pulseR.addColorStop(1, 'transparent');
+  ctx.fillStyle = pulseR;
+  ctx.fillRect(W/2-30, H*0.50-30, 60, 60);
+
+  // Instruction
+  const alpha = 0.6 + 0.4 * Math.sin(performance.now() / 500);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#f0c870';
+  ctx.font = `${Math.round(H * 0.035)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText('TAP TO START', W/2, H * 0.67);
+  ctx.globalAlpha = 1;
+
+  // How to play hint
+  ctx.fillStyle = 'rgba(200,150,80,0.55)';
+  ctx.font = `${Math.round(H * 0.025)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText('Tap to split — thread both gaps', W/2, H * 0.73);
+
+  // Best score
+  if (best > 0) {
+    ctx.fillStyle = `rgba(220,160,60,0.7)`;
+    ctx.font = `${Math.round(H * 0.027)}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.fillText(`Best: ${best}`, W/2, H * 0.79);
+  }
+
+  ctx.restore();
+}
+
+function drawGameOverScreen() {
+  // Overlay
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,3,0,0.72)';
+  ctx.fillRect(0, 0, W, H);
+
+  const panelY = H * 0.28;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.beginPath();
+  ctx.roundRect(W * 0.12, panelY, W * 0.76, 190, 16);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = '#ff6030';
+  ctx.font = `bold ${Math.round(H * 0.055)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.shadowColor = '#ff3000';
+  ctx.shadowBlur = 12;
+  ctx.fillText('SCATTERED', W/2, panelY + 42);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = `hsl(${hueBase+30},80%,70%)`;
+  ctx.font = `${Math.round(H * 0.033)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText(`Score: ${score}`, W/2, panelY + 88);
+
+  ctx.fillStyle = `rgba(220,160,60,0.85)`;
+  ctx.font = `${Math.round(H * 0.028)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText(`Best: ${best}`, W/2, panelY + 122);
+
+  const alpha = 0.6 + 0.4 * Math.sin(performance.now() / 450);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#f0c870';
+  ctx.font = `${Math.round(H * 0.034)}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillText('TAP TO RETRY', W/2, panelY + 162);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────────
+function loop(ts) {
+  requestAnimationFrame(loop);
+
+  const dt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+
+  // Idle dune animation on non-playing screens
+  if (state !== 'playing') {
+    for (let i = 0; i < DUNE_LAYERS.length; i++) {
+      duneOffsets[i] = (duneOffsets[i] + DUNE_LAYERS[i].speed * BASE_GATE_SPEED * dt * 60) % H;
+    }
+  }
+
+  // Screen shake transform
+  let sx = 0, sy = 0;
+  if (shakeFrames > 0) {
+    sx = (Math.random() - 0.5) * shakeAmp * (shakeFrames / 30);
+    sy = (Math.random() - 0.5) * shakeAmp * (shakeFrames / 30);
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  if (state === 'start') {
+    drawStartScreen();
+  } else {
+    update(dt);
+    drawBackground();
+
+    // Gates (draw behind scarab)
+    for (const g of gates) drawGate(g);
+
+    drawScarab();
+    drawParticles();
+    drawHUD();
+
+    if (state === 'gameover') {
+      drawParticles();
+      drawGameOverScreen();
+    }
+  }
+
+  ctx.restore();
+}
+
+// ── Bootstrap ─────────────────────────────────────────────────────────────────
+requestAnimationFrame((ts) => {
+  lastTime = ts;
+  requestAnimationFrame(loop);
+});
+
+})();
+</script>
+</body>
+</html>
